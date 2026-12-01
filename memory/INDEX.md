@@ -1,6 +1,6 @@
 # Memory Index
 
-Last Updated: 2026-11-21
+Last Updated: 2026-12-01
 
 ## Files
 - `MEMORY.md`: Durable user preferences, communication style, and device requirements.
@@ -10,4 +10,4 @@ Last Updated: 2026-11-21
 - `TASKS.md`: Current priorities, open questions, and next steps.
 
 ## Current Priority
-- CutCraft Studio V2 media upgrade completed: true xfade transitions, 2x supersampled zoompan camera motion, ASS vector motion graphics, animated retention progress bar, modern fonts, film looks, and streamlined single-pass Gemini 4 Hydrogen directing.
+- CutCraft Studio V3.5 completed: added `Your Own Multi-Clip Pack` (up to 25 uploaded videos per batch via 4 MB chunked upload) and `FFmpeg Auto Scene Detection` (`server/sceneDetector.ts`, thresholds `0.28`/`0.38`/`0.50`/`off`, concurrency-2 worker queue, 48-scene pack budget) to `Music Montage`, supporting `Stock Clips Only`, `My Clips + Stock`, and `My Clips Only` in `CreateEditSheet.tsx` and batch uploads inside `MontageSelectionView.tsx`.

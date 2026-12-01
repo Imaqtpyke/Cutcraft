@@ -3,13 +3,26 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { JobStage } from '../../types/editor';
-import { CAT_CHATTER, getWorkingChatter, IDLE_CHATTER, type StudioZone } from './chatterData';
-import { buildIsometricStudio, drawArcadeScreen, drawMonitorScreen } from './studioBuilder';
+import type { VisorMood } from './proceduralTextures';
+import {
+  buildIsometricStudio,
+  drawArcadeScreen,
+  drawMonitorScreen,
+  drawRobotVisorFace,
+} from './studioBuilder';
+
+export type StudioZone =
+  | 'desk'
+  | 'lounge'
+  | 'coffee'
+  | 'arcade'
+  | 'storyboard'
+  | 'center'
+  | 'cat';
 
 interface StationSceneProps {
   activeStage: JobStage | null;
   activeStageLabel?: string;
-  chatterEnabled?: boolean;
   onZoneTap?: (zone: StudioZone) => void;
 }
 
@@ -139,24 +152,13 @@ function pickRandom<T>(arr: T[]): T {
   return arr[Math.floor(Math.random() * arr.length)];
 }
 
-const _projVec = new THREE.Vector3();
-const _catProjVec = new THREE.Vector3();
-
 export function StationScene({
   activeStage,
   activeStageLabel,
-  chatterEnabled = true,
   onZoneTap,
 }: StationSceneProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
-  const bubbleRef = useRef<HTMLDivElement | null>(null);
-  const catBubbleRef = useRef<HTMLDivElement | null>(null);
-
   const [webglFailed, setWebglFailed] = useState(false);
-  const [chatterText, setChatterText] = useState<string>(IDLE_CHATTER.lounge[0]);
-  const [bubbleVisible, setBubbleVisible] = useState(true);
-  const [catChatterText, setCatChatterText] = useState<string>(CAT_CHATTER.nap[0]);
-  const [catBubbleVisible, setCatBubbleVisible] = useState(false);
 
   const stageRef = useRef<JobStage | null>(activeStage);
   const stageLabelRef = useRef<string | undefined>(activeStageLabel);
@@ -165,13 +167,6 @@ export function StationScene({
   useEffect(() => {
     stageRef.current = activeStage;
     stageLabelRef.current = activeStageLabel;
-    if (activeStage && isWorkingStage(activeStage)) {
-      setChatterText(getWorkingChatter(activeStage));
-      setBubbleVisible(true);
-    } else if (activeStage === 'ready' || activeStage === 'completed' || activeStage === 'error') {
-      setChatterText(getWorkingChatter(activeStage));
-      setBubbleVisible(true);
-    }
   }, [activeStage, activeStageLabel]);
 
   useEffect(() => {
@@ -182,25 +177,10 @@ export function StationScene({
     const container = mountRef.current;
     if (!container) return;
 
-    const isSoftwareGl = (() => {
-      try {
-        const probe = document.createElement('canvas');
-        const gl = probe.getContext('webgl2');
-        if (!gl) return true;
-        const ext = gl.getExtension('WEBGL_debug_renderer_info');
-        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
-        const gpu = String(gl.getParameter(param));
-        gl.getExtension('WEBGL_lose_context')?.loseContext();
-        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
-      } catch {
-        return true;
-      }
-    })();
-
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
+        antialias: true,
         powerPreference: 'high-performance',
         alpha: false,
       });
@@ -208,6 +188,18 @@ export function StationScene({
       setWebglFailed(true);
       return;
     }
+
+    const isSoftwareGl = (() => {
+      try {
+        const gl = renderer.getContext();
+        const ext = gl.getExtension('WEBGL_debug_renderer_info');
+        const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+        const gpu = String(gl.getParameter(param) || '');
+        return /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+      } catch {
+        return false;
+      }
+    })();
 
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -227,7 +219,10 @@ export function StationScene({
     scene.fog = new THREE.FogExp2(0x0d1015, 0.022);
 
     const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    scene.environment = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
+    const roomEnv = new RoomEnvironment();
+    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+    scene.environment = envTarget.texture;
+    roomEnv.dispose();
     pmremGenerator.dispose();
 
     const aspect = width / height;
@@ -243,7 +238,7 @@ export function StationScene({
     camera.position.set(12, 10.5, 12);
     camera.lookAt(0, 0.7, 0);
 
-    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.75);
+    const hemi = new THREE.HemisphereLight(0x93c5fd, 0x1e293b, 0.78);
     scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xfff1d6, 1.85);
@@ -251,6 +246,7 @@ export function StationScene({
     keyLight.castShadow = !isSoftwareGl;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
+    keyLight.shadow.radius = 2.5;
     const d = 5.5;
     keyLight.shadow.camera.left = -d;
     keyLight.shadow.camera.right = d;
@@ -266,11 +262,11 @@ export function StationScene({
     rimLight.position.set(-7, 6, -7);
     scene.add(rimLight);
 
-    const deskGlow = new THREE.PointLight(0xf59e0b, 1.1, 4.2, 2);
+    const deskGlow = new THREE.PointLight(0xf59e0b, 1.15, 4.4, 2);
     deskGlow.position.set(1.3, 1.4, -1.6);
     scene.add(deskGlow);
 
-    const loungeGlow = new THREE.PointLight(0xfbbf24, 0.9, 4.5, 2);
+    const loungeGlow = new THREE.PointLight(0xfbbf24, 0.92, 4.6, 2);
     loungeGlow.position.set(-2.7, 1.85, 0.25);
     scene.add(loungeGlow);
 
@@ -278,7 +274,8 @@ export function StationScene({
     arcadeGlow.position.set(-2.6, 1.45, -2.18);
     scene.add(arcadeGlow);
 
-    const studio = buildIsometricStudio(scene, isSoftwareGl);
+    const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+    const studio = buildIsometricStudio(scene, isSoftwareGl, maxAnisotropy);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, 0.7, 0);
@@ -302,6 +299,8 @@ export function StationScene({
     let nextRoamIn = 2.5;
     let isMoving = false;
     let monitorDrawAccum = 0;
+    let visorDrawAccum = 0;
+    let lastVisorKey = '';
     let blinkTimer = 3.0;
     let isBlinking = false;
 
@@ -349,11 +348,6 @@ export function StationScene({
       };
       catMoving = false;
       catNextRoamIn = 7.5 + Math.random() * 4;
-
-      setChatterText(pickRandom(IDLE_CHATTER.cat));
-      setBubbleVisible(true);
-      setCatChatterText(pickRandom(CAT_CHATTER.petted));
-      setCatBubbleVisible(true);
     };
 
     const pickNextIdleZone = (preferred?: StudioZone) => {
@@ -371,8 +365,6 @@ export function StationScene({
       };
       isMoving = true;
       nextRoamIn = 6.5 + Math.random() * 5.5;
-      setChatterText(pickRandom(IDLE_CHATTER[zone]));
-      setBubbleVisible(true);
     };
 
     const sendCatToPerson = (workingNow: boolean) => {
@@ -390,14 +382,9 @@ export function StationScene({
       };
       catMoving = true;
       catNextRoamIn = 7 + Math.random() * 5;
-      setCatChatterText(
-        workingNow ? pickRandom(CAT_CHATTER.watchWork) : pickRandom(CAT_CHATTER.greetPerson),
-      );
-      setCatBubbleVisible(true);
     };
 
     const pickNextCatBehavior = (workingNow: boolean) => {
-      // Cat often goes to greet/keep company with the person sprite!
       const roll = Math.random();
       if (roll < (workingNow ? 0.55 : 0.4)) {
         sendCatToPerson(workingNow);
@@ -417,22 +404,6 @@ export function StationScene({
       };
       catMoving = true;
       catNextRoamIn = 6 + Math.random() * 5.5;
-
-      if (spot.kind === 'rug_nap') {
-        setCatChatterText(pickRandom(CAT_CHATTER.nap));
-        setCatBubbleVisible(true);
-      } else if (spot.kind === 'arcade_watch') {
-        setCatChatterText(pickRandom(CAT_CHATTER.arcade));
-        setCatBubbleVisible(true);
-      } else if (spot.kind === 'coffee_sniff') {
-        setCatChatterText(pickRandom(CAT_CHATTER.coffee));
-        setCatBubbleVisible(true);
-      } else if (spot.kind === 'desk_floor') {
-        setCatChatterText(pickRandom(CAT_CHATTER.watchWork));
-        setCatBubbleVisible(true);
-      } else {
-        setCatBubbleVisible(false);
-      }
     };
 
     const raycaster = new THREE.Raycaster();
@@ -460,17 +431,11 @@ export function StationScene({
         if (isWorkingStage(stageRef.current)) {
           if (zone === 'cat') {
             sendCatToPerson(true);
-          } else {
-            setChatterText(getWorkingChatter(stageRef.current!));
-            setBubbleVisible(true);
           }
           return;
         }
 
-        if (zone === 'sprite') {
-          setChatterText(pickRandom(IDLE_CHATTER[currentWaypoint.zone]));
-          setBubbleVisible(true);
-        } else {
+        if (zone !== 'sprite') {
           pickNextIdleZone(zone);
           onZoneTapRef.current?.(zone);
         }
@@ -507,7 +472,9 @@ export function StationScene({
     resizeObs.observe(container);
 
     const clock = new THREE.Clock();
-    let frameId = 0;
+    let rafId = 0;
+    let timerId = 0;
+    let disposed = false;
     let paused = document.hidden;
 
     const handleVisibility = () => {
@@ -519,24 +486,44 @@ export function StationScene({
     document.addEventListener('visibilitychange', handleVisibility);
 
     function afterDraw(cb: () => void) {
+      if (disposed) return;
       const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || gl.isContextLost() || typeof gl.fenceSync !== 'function') {
+        timerId = window.setTimeout(() => {
+          if (!disposed) cb();
+        }, 80);
+        return;
+      }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (!sync) {
+        timerId = window.setTimeout(() => {
+          if (!disposed) cb();
+        }, 80);
+        return;
+      }
       gl.flush();
       const poll = () => {
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (disposed || gl.isContextLost()) {
+          gl.deleteSync(sync);
+          return;
+        }
+        const state = gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+          timerId = window.setTimeout(poll, 5);
         } else {
           gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          timerId = window.setTimeout(() => {
+            if (!disposed) cb();
+          }, 80);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      timerId = window.setTimeout(poll, 5);
     }
 
     const tick = () => {
+      if (disposed) return;
       if (paused) {
-        frameId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(tick);
         return;
       }
 
@@ -686,18 +673,26 @@ export function StationScene({
         blinkTimer = isBlinking ? 0.12 : 2.5 + Math.random() * 2.8;
       }
       const eyeColor = working ? 0xf59e0b : 0x22d3ee;
-      sp.eyeLeftMat.color.setHex(eyeColor);
-      sp.eyeRightMat.color.setHex(eyeColor);
       sp.visorLightMat.emissive.setHex(eyeColor);
-      const eyeScaleY = isBlinking ? 0.15 : 1.0;
-      sp.headGroup.children.forEach((child) => {
-        if (
-          child instanceof THREE.Mesh &&
-          (child.material === sp.eyeLeftMat || child.material === sp.eyeRightMat)
-        ) {
-          child.scale.y = eyeScaleY;
-        }
-      });
+      sp.chestLedMat.emissive.setHex(eyeColor);
+      sp.chestLedMat.emissiveIntensity = working ? 0.85 + Math.sin(elapsed * 7) * 0.35 : 0.45;
+      sp.antennaGroup.rotation.z = Math.sin(elapsed * (working ? 6 : 2.2)) * 0.08;
+
+      const visorMood: VisorMood = working
+        ? 'working'
+        : !isMoving && currentWaypoint.pose === 'pet_cat'
+          ? 'happy'
+          : isPlayingArcade
+            ? 'arcade'
+            : 'idle';
+      visorDrawAccum += delta;
+      const visorKey = `${visorMood}:${isBlinking ? 1 : 0}`;
+      if (visorKey !== lastVisorKey || visorDrawAccum > 0.09) {
+        visorDrawAccum = 0;
+        lastVisorKey = visorKey;
+        drawRobotVisorFace(sp.visorFaceCtx, visorMood, isBlinking, elapsed);
+        sp.visorFaceTex.needsUpdate = true;
+      }
 
       // 2. Studio Cat Autonomous & Two-Way Interaction Update
       const cat = studio.cat;
@@ -800,6 +795,18 @@ export function StationScene({
         }
       }
 
+      // Multi-segment S-curve tail wave, breathing, ear twitches & eye blinks
+      const tailWave = Math.sin(elapsed * (catMoving ? 5 : catGoal.pose === 'petted' ? 7 : 2.2));
+      cat.tailMid.rotation.z = tailWave * 0.24;
+      cat.tailTip.rotation.z = Math.sin(elapsed * 2.6 - 0.9) * 0.28;
+
+      const breath = 1 + Math.sin(elapsed * (catGoal.pose === 'nap' ? 1.8 : 2.8)) * 0.025;
+      cat.bodyGroup.scale.set(breath, 1 + (breath - 1) * 0.6, 1);
+
+      const earTwitch = Math.pow(Math.max(0, Math.sin(elapsed * 2.1)), 12) * 0.22;
+      cat.earL.rotation.z = 0.22 + earTwitch;
+      cat.earR.rotation.z = -0.22 - earTwitch * 0.5;
+
       catBlinkTimer -= delta;
       if (catBlinkTimer <= 0) {
         catBlinking = !catBlinking;
@@ -807,11 +814,15 @@ export function StationScene({
       }
       const catEyeScaleY = catGoal.pose === 'nap' && !catMoving ? 0.16 : catBlinking ? 0.16 : 1.0;
       cat.headGroup.children.forEach((child) => {
-        if (
-          child instanceof THREE.Mesh &&
-          (child.material === cat.eyeLeftMat || child.material === cat.eyeRightMat)
-        ) {
-          child.scale.y = catEyeScaleY;
+        if (child instanceof THREE.Group) {
+          const hasEyeMesh = child.children.some(
+            (grandChild) =>
+              grandChild instanceof THREE.Mesh &&
+              (grandChild.material === cat.eyeLeftMat || grandChild.material === cat.eyeRightMat),
+          );
+          if (hasEyeMesh) {
+            child.scale.y = catEyeScaleY;
+          }
         }
       });
 
@@ -860,42 +871,19 @@ export function StationScene({
       controls.update();
       renderer.render(scene, camera);
 
-      const rect = renderer.domElement.getBoundingClientRect();
-
-      if (bubbleRef.current) {
-        _projVec.copy(sp.root.position);
-        _projVec.y += 1.48 + (isMoving ? 0 : currentWaypoint.sitOffsetY);
-        _projVec.project(camera);
-        const sx = ((_projVec.x + 1) / 2) * rect.width;
-        const sy = ((-_projVec.y + 1) / 2) * rect.height;
-        const clampedX = Math.max(120, Math.min(rect.width - 120, sx));
-        const clampedY = Math.max(76, Math.min(rect.height - 160, sy));
-        bubbleRef.current.style.transform = `translate3d(${clampedX}px, ${clampedY}px, 0) translate(-50%, -100%)`;
-      }
-
-      if (catBubbleRef.current) {
-        _catProjVec.copy(cat.root.position);
-        _catProjVec.y += 0.72;
-        _catProjVec.project(camera);
-        const cx = ((_catProjVec.x + 1) / 2) * rect.width;
-        const cy = ((-_catProjVec.y + 1) / 2) * rect.height;
-        const clampedCx = Math.max(95, Math.min(rect.width - 95, cx));
-        const clampedCy = Math.max(76, Math.min(rect.height - 150, cy));
-        catBubbleRef.current.style.transform = `translate3d(${clampedCx}px, ${clampedCy}px, 0) translate(-50%, -100%)`;
-      }
-
       if (isSoftwareGl) {
         afterDraw(tick);
       } else {
-        frameId = requestAnimationFrame(tick);
+        rafId = requestAnimationFrame(tick);
       }
     };
 
     tick();
 
     return () => {
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      disposed = true;
+      cancelAnimationFrame(rafId);
+      clearTimeout(timerId);
       resizeObs.disconnect();
       document.removeEventListener('visibilitychange', handleVisibility);
       renderer.domElement.removeEventListener('pointerdown', handlePointerDown);
@@ -903,14 +891,21 @@ export function StationScene({
       renderer.domElement.removeEventListener('webglcontextlost', handleContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', handleContextRestored);
       controls.dispose();
+      envTarget.dispose();
       studio.monitorLeftTex.dispose();
       studio.monitorRightTex.dispose();
       studio.arcadeScreenTex.dispose();
+      studio.sprite.visorFaceTex.dispose();
       scene.traverse((obj) => {
         if (obj instanceof THREE.Mesh) {
           obj.geometry.dispose();
-          if (Array.isArray(obj.material)) obj.material.forEach((m) => m.dispose());
-          else obj.material.dispose();
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          mats.forEach((m) => {
+            if ('map' in m && m.map && typeof (m.map as THREE.Texture).dispose === 'function') {
+              (m.map as THREE.Texture).dispose();
+            }
+            m.dispose();
+          });
         }
       });
       renderer.dispose();
@@ -925,7 +920,6 @@ export function StationScene({
       <div className="relative flex h-full w-full items-center justify-center bg-[#0D1015] p-6 text-center">
         <div className="max-w-md rounded-lg border border-white/10 bg-[#141821] p-6">
           <p className="font-display text-lg font-semibold text-white">2.5D Studio Standby</p>
-          {chatterEnabled && <p className="mt-2 text-sm text-slate-400">{chatterText}</p>}
         </div>
       </div>
     );
@@ -934,44 +928,6 @@ export function StationScene({
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#0D1015]">
       <div ref={mountRef} className="h-full w-full touch-none" />
-
-      {chatterEnabled && bubbleVisible && (
-        <div
-          ref={bubbleRef}
-          className="pointer-events-auto absolute top-0 left-0 z-10 max-w-[230px] sm:max-w-[270px] transition-opacity duration-200"
-          style={{ willChange: 'transform' }}
-        >
-          <button
-            type="button"
-            onClick={() => setBubbleVisible(false)}
-            aria-label="Dismiss editor chatter"
-            className="w-full rounded-lg border border-white/15 bg-[#141821]/95 px-3 py-2 text-left text-xs leading-relaxed text-slate-100 shadow-lg hover:border-amber-400/50 focus-visible:outline-2 focus-visible:outline-amber-400"
-          >
-            <span className="block font-medium text-amber-400">
-              {isWorkingStage(activeStage) ? 'Editor Working' : 'Studio Idle'}
-            </span>
-            <span className="mt-0.5 block text-slate-200">{chatterText}</span>
-          </button>
-        </div>
-      )}
-
-      {chatterEnabled && catBubbleVisible && (
-        <div
-          ref={catBubbleRef}
-          className="pointer-events-auto absolute top-0 left-0 z-10 max-w-[190px] transition-opacity duration-200"
-          style={{ willChange: 'transform' }}
-        >
-          <button
-            type="button"
-            onClick={() => setCatBubbleVisible(false)}
-            aria-label="Dismiss studio cat chatter"
-            className="w-full rounded-lg border border-cyan-400/25 bg-[#141821]/95 px-2.5 py-1.5 text-left text-[11px] leading-snug text-slate-100 shadow-lg hover:border-cyan-400/60 focus-visible:outline-2 focus-visible:outline-amber-400"
-          >
-            <span className="block font-medium text-cyan-300">Pixel (Cat)</span>
-            <span className="mt-0.5 block text-slate-200">{catChatterText}</span>
-          </button>
-        </div>
-      )}
     </div>
   );
 }

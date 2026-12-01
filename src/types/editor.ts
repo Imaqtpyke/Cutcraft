@@ -19,6 +19,7 @@ export type CameraMotion = 'static' | 'push_in' | 'pull_out' | 'pan_left' | 'pan
 export type TransitionType =
   | 'cut'
   | 'smoothleft'
+  | 'smoothright'
   | 'wipeleft'
   | 'slideup'
   | 'fadewhite'
@@ -26,7 +27,21 @@ export type TransitionType =
   | 'circleopen'
   | 'flash';
 
-export type MotionGraphicType = 'hook_card' | 'lower_third' | 'stat_callout' | 'keyword_badge';
+export type StageLayout = 'full' | 'split_stage';
+
+export type MotionGraphicType =
+  | 'hook_card'
+  | 'lower_third'
+  | 'stat_callout'
+  | 'keyword_badge'
+  | 'selection_box'
+  | 'polarity_invert'
+  | 'stacked_rows'
+  | 'list_cascade'
+  | 'step_grid'
+  | 'flow_pipeline'
+  | 'terminal_meter'
+  | 'headline_punch';
 
 export interface MotionGraphicItem {
   id: string;
@@ -35,20 +50,88 @@ export interface MotionGraphicItem {
   endSec: number;
   title: string;
   subtitle?: string;
+  items?: string[];
   accentColor?: 'amber' | 'cyan' | 'white';
 }
+
+export type AiDirectorModel = 'gemini-4-hydrogen' | 'gemini-3.1-flash-lite';
 
 export type JobStage =
   | 'queued'
   | 'ingesting'
   | 'transcribing'
   | 'researching'
+  | 'selecting_clips'
   | 'directing'
   | 'rendering_draft'
   | 'ready'
   | 'exporting_hd'
   | 'completed'
   | 'error';
+
+export interface DiscoveryCandidate {
+  id: string;
+  startSec: number;
+  endSec: number;
+  hookTitle: string;
+  viralityScore: number;
+  viralityReason: string;
+  transcriptSnippet: string;
+}
+
+export type JobMode = 'video_edit' | 'music_montage';
+
+export type VelocityCurve = 'steady' | 'ramp_in' | 'ramp_out' | 'beat_pulse';
+
+export type BeatSyncPace = 'every_beat' | 'every_2_beats' | 'drops_only';
+
+export interface BeatMarker {
+  timeSec: number;
+  strength: number;
+  isDrop?: boolean;
+}
+
+export interface AudioAnalysisSummary {
+  durationSec: number;
+  bpm: number;
+  beatPhaseSec?: number;
+  mood: string;
+  genre: string;
+  bestAudioStartSec: number;
+  recommendedNiches: Array<{ niche: string; score: number; reason: string }>;
+  searchQueries: Array<{ query: string; videoType: 'all' | 'film' | 'animation' }>;
+  beatMarkers: BeatMarker[];
+  suggestedHookTitle: string;
+  suggestedColorPreset: ColorGradePreset;
+  suggestedFilmLook: FilmLook;
+}
+
+export type StockProvider =
+  | 'pixabay'
+  | 'coverr'
+  | 'nasa'
+  | 'internet_archive'
+  | 'user_pack';
+
+export type MontageSourceMode = 'stock_only' | 'pack_plus_stock' | 'pack_only';
+
+export type SceneSensitivity = 'off' | 'subtle' | 'standard' | 'strict';
+
+export interface MontageClipCandidate {
+  id: string;
+  provider?: StockProvider;
+  pixabayId?: number;
+  externalId?: string;
+  query: string;
+  tags: string;
+  pageUrl: string;
+  durationSec: number;
+  width: number;
+  height: number;
+  previewUrl: string;
+  localFilename: string;
+  matchedNiche: string;
+}
 
 export interface CutSegment {
   id: string;
@@ -58,8 +141,19 @@ export interface CutSegment {
   zoomPunch: number;
   cameraMotion: CameraMotion;
   cropX: number;
+  cropXEnd?: number;
   speed: number;
   transitionIn: TransitionType;
+  stageLayout?: StageLayout;
+  sourceClipId?: string;
+  velocityCurve?: VelocityCurve;
+  flashIn?: boolean;
+}
+
+export interface WordTiming {
+  word: string;
+  startSec: number;
+  endSec: number;
 }
 
 export interface CaptionPhrase {
@@ -68,6 +162,7 @@ export interface CaptionPhrase {
   endSec: number;
   text: string;
   emphasisWord?: string;
+  words?: WordTiming[];
 }
 
 export interface ResearchSource {
@@ -103,6 +198,17 @@ export interface EditScript {
   };
 }
 
+export interface ClipCandidate {
+  id: string;
+  title: string;
+  viralityScore: number;
+  viralityReason: string;
+  durationSec: number;
+  editScript: EditScript;
+  draftVideoUrl?: string;
+  hdVideoUrl?: string;
+}
+
 export interface MediaInfo {
   width: number;
   height: number;
@@ -122,13 +228,46 @@ export interface TranscriptPhrase {
   startSec: number;
   endSec: number;
   text: string;
+  words?: WordTiming[];
+}
+
+export type PreGenCaptionStyle = 'auto' | CaptionStyle;
+export type PreGenIntensity = 'auto' | EditIntensity;
+export type PreGenColorPreset = 'auto' | ColorGradePreset;
+export type PreGenFilmLook = 'auto' | FilmLook;
+
+export interface EditPreGenOptions {
+  motionGraphicsEnabled: boolean;
+  showProgressBar: boolean;
+  sfxEnabled: boolean;
+  captionStyle: PreGenCaptionStyle;
+  editIntensity: PreGenIntensity;
+  colorPreset: PreGenColorPreset;
+  filmLook: PreGenFilmLook;
+  beatSyncPace?: BeatSyncPace;
 }
 
 export interface JobConfig {
+  mode?: JobMode;
   platform: PlatformTarget;
   targetDurationSec: number;
   styleMode: ContentStyleMode;
   customPrompt?: string;
+  clipCount?: number;
+  aiModel?: AiDirectorModel;
+  allowedNiches?: string[];
+  audioStartSec?: number;
+  motionGraphicsEnabled?: boolean;
+  showProgressBar?: boolean;
+  sfxEnabled?: boolean;
+  captionStyle?: PreGenCaptionStyle;
+  editIntensity?: PreGenIntensity;
+  colorPreset?: PreGenColorPreset;
+  filmLook?: PreGenFilmLook;
+  beatSyncPace?: BeatSyncPace;
+  montageSourceMode?: MontageSourceMode;
+  sceneSensitivity?: SceneSensitivity;
+  packTotalFiles?: number;
 }
 
 export interface VideoJob {
@@ -143,7 +282,13 @@ export interface VideoJob {
   config: JobConfig;
   mediaInfo?: MediaInfo;
   transcript?: TranscriptPhrase[];
+  discoveredCandidates?: DiscoveryCandidate[];
+  audioAnalysis?: AudioAnalysisSummary;
+  montageCandidates?: MontageClipCandidate[];
   editScript?: EditScript;
+  clips?: ClipCandidate[];
+  activeClipId?: string;
+  sourceVideoUrl?: string;
   draftVideoUrl?: string;
   hdVideoUrl?: string;
 }

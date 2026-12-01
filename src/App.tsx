@@ -1,24 +1,52 @@
 import { useCallback, useEffect, useState } from 'react';
+import { ClipSelectionView } from './components/ClipSelectionView';
 import { CreateEditSheet } from './components/CreateEditSheet';
+import { MontageSelectionView } from './components/MontageSelectionView';
 import { RecentJobsDrawer } from './components/RecentJobsDrawer';
 import { ReviewWorkspace } from './components/ReviewWorkspace';
 import { StationScene } from './components/station/StationScene';
 import { StudioDock } from './components/StudioDock';
-import type { VideoJob } from './types/editor';
+import type { AiDirectorModel, VideoJob } from './types/editor';
+
+const MODEL_STORAGE_KEY = 'cutcraft_ai_model';
+
+function readStoredAiModel(): AiDirectorModel {
+  try {
+    const val = window.localStorage.getItem(MODEL_STORAGE_KEY);
+    return val === 'gemini-3.1-flash-lite' ? 'gemini-3.1-flash-lite' : 'gemini-4-hydrogen';
+  } catch {
+    return 'gemini-4-hydrogen';
+  }
+}
 
 export default function App() {
   const [jobs, setJobs] = useState<VideoJob[]>([]);
   const [loadingJobs, setLoadingJobs] = useState(true);
   const [activeJob, setActiveJob] = useState<VideoJob | null>(null);
+  const [selectionJob, setSelectionJob] = useState<VideoJob | null>(null);
   const [reviewJob, setReviewJob] = useState<VideoJob | null>(null);
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [showRecentDrawer, setShowRecentDrawer] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [chatterEnabled, setChatterEnabled] = useState(true);
+  const [aiModel, setAiModel] = useState<AiDirectorModel>(readStoredAiModel);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
   }, []);
+
+  const handleChangeAiModel = useCallback((nextModel: AiDirectorModel) => {
+    setAiModel(nextModel);
+    try {
+      window.localStorage.setItem(MODEL_STORAGE_KEY, nextModel);
+    } catch {
+      // Ignore storage failures in private browsing
+    }
+    notify(
+      nextModel === 'gemini-3.1-flash-lite'
+        ? 'AI model set to Gemini 3.1 Flash Lite.'
+        : 'AI model set to Gemini 4 Hydrogen.',
+    );
+  }, [notify]);
 
   useEffect(() => {
     if (!toast) return;
@@ -43,20 +71,32 @@ export default function App() {
     void fetchJobs();
   }, [fetchJobs]);
 
-  // Subscribe to SSE progress + visibilitychange re-sync for mobile backgrounding
+  // Subscribe to SSE progress while a job is actively processing + reliable 2.5s polling fallback
   useEffect(() => {
-    const targetId = activeJob?.id || reviewJob?.id;
-    if (!targetId) return;
+    const trackedJob = reviewJob || activeJob;
+    if (!trackedJob) return;
+    const isPausedOrTerminal =
+      trackedJob.stage === 'ready' ||
+      trackedJob.stage === 'completed' ||
+      trackedJob.stage === 'error' ||
+      trackedJob.stage === 'selecting_clips';
+    if (isPausedOrTerminal) return;
 
+    const targetId = trackedJob.id;
+    let disposed = false;
     let es: EventSource | null = new EventSource(`/api/jobs/${targetId}/events`);
 
     const applyUpdate = (updated: VideoJob) => {
+      if (disposed) return;
       setJobs((prev) => {
         const exists = prev.some((j) => j.id === updated.id);
         return exists ? prev.map((j) => (j.id === updated.id ? updated : j)) : [updated, ...prev];
       });
       setActiveJob((curr) => (curr && curr.id === updated.id ? updated : curr));
       setReviewJob((curr) => (curr && curr.id === updated.id ? updated : curr));
+      if (updated.stage === 'selecting_clips') {
+        setSelectionJob((curr) => (curr && curr.id === updated.id ? updated : updated));
+      }
     };
 
     es.onmessage = (ev) => {
@@ -68,30 +108,61 @@ export default function App() {
       }
     };
 
+    es.onerror = () => {
+      es?.close();
+      es = null;
+    };
+
     const syncNow = async () => {
-      if (document.hidden) return;
+      if (disposed) return;
       try {
-        const res = await fetch(`/api/jobs/${targetId}`);
-        if (res.ok) {
-          const data = (await res.json()) as { job: VideoJob };
-          applyUpdate(data.job);
+        const res = await fetch(`/api/jobs/${targetId}`, { cache: 'no-store' });
+        if (res.status === 404) {
+          applyUpdate({
+            ...trackedJob,
+            stage: 'error',
+            progress: 0,
+            stageLabel: 'Session expired',
+            errorMessage: 'Session storage expired after a server restart. Please re-upload your clip.',
+          });
+          return;
+        }
+        const contentType = res.headers.get('content-type') || '';
+        if (res.ok && contentType.includes('application/json')) {
+          const data = (await res.json()) as { job?: VideoJob };
+          if (data.job) {
+            applyUpdate(data.job);
+          }
         }
       } catch {
-        // Ignore transient offline errors
+        // Ignore transient offline errors; next interval retries
       }
     };
 
-    document.addEventListener('visibilitychange', syncNow);
+    const pollTimer = setInterval(() => {
+      void syncNow();
+    }, 2500);
+
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        void syncNow();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
 
     return () => {
+      disposed = true;
       es?.close();
       es = null;
-      document.removeEventListener('visibilitychange', syncNow);
+      clearInterval(pollTimer);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [activeJob?.id, reviewJob?.id]);
+  }, [activeJob?.id, activeJob?.stage, reviewJob?.id, reviewJob?.stage]);
 
   const handleJobCreated = (job: VideoJob) => {
     setShowCreateSheet(false);
+    setSelectionJob(null);
     setActiveJob(job);
     setJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
     notify('Footage sent to the editing desk.');
@@ -99,7 +170,11 @@ export default function App() {
 
   const handleRetryJob = async (jobId: string) => {
     try {
-      const res = await fetch(`/api/jobs/${jobId}/retry`, { method: 'POST' });
+      const res = await fetch(`/api/jobs/${jobId}/retry`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aiModel }),
+      });
       const data = (await res.json()) as { job?: VideoJob; error?: string };
       if (!res.ok || !data.job) {
         notify(data.error || 'Could not retry clip. Try uploading again.');
@@ -122,6 +197,7 @@ export default function App() {
       }
       setJobs((prev) => prev.filter((j) => j.id !== jobId));
       if (activeJob?.id === jobId) setActiveJob(null);
+      if (selectionJob?.id === jobId) setSelectionJob(null);
       if (reviewJob?.id === jobId) setReviewJob(null);
       notify('Clip removed.');
     } catch {
@@ -134,6 +210,7 @@ export default function App() {
       <>
         <ReviewWorkspace
           job={reviewJob}
+          aiModel={aiModel}
           onBackToStation={() => {
             setReviewJob(null);
             void fetchJobs();
@@ -155,7 +232,7 @@ export default function App() {
 
   return (
     <div className="relative h-dvh w-screen overflow-hidden bg-[#0D1015]">
-      {/* Minimal 3-Zone Top Bar */}
+      {/* Minimal Top Bar */}
       <header className="pointer-events-none fixed inset-x-0 top-0 z-20 flex items-center justify-between gap-4 px-4 py-3 sm:px-6">
         <a
           href="/"
@@ -163,23 +240,6 @@ export default function App() {
         >
           CutCraft Studio
         </a>
-
-        <nav className="pointer-events-auto hidden items-center gap-6 text-sm font-medium text-slate-300 sm:flex">
-          <button
-            type="button"
-            onClick={() => setShowRecentDrawer(true)}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            Clips
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowCreateSheet(true)}
-            className="hover:text-white transition-colors whitespace-nowrap shrink-0"
-          >
-            Upload
-          </button>
-        </nav>
 
         <div className="pointer-events-auto shrink-0">
           <button
@@ -197,7 +257,6 @@ export default function App() {
         <StationScene
           activeStage={activeJob?.stage || null}
           activeStageLabel={activeJob?.stageLabel}
-          chatterEnabled={chatterEnabled}
         />
       </main>
 
@@ -205,28 +264,58 @@ export default function App() {
       <StudioDock
         activeJob={activeJob}
         jobCount={jobs.length}
-        chatterEnabled={chatterEnabled}
-        onToggleChatter={() => {
-          setChatterEnabled((v) => {
-            const next = !v;
-            notify(next ? 'Studio chatter enabled.' : 'Studio chatter muted.');
-            return next;
-          });
-        }}
         onNewEdit={() => setShowCreateSheet(true)}
         onOpenRecent={() => {
           void fetchJobs();
           setShowRecentDrawer(true);
         }}
         onOpenReview={(job) => setReviewJob(job)}
+        onOpenClipSelection={(job) => setSelectionJob(job)}
         onRetryJob={handleRetryJob}
         onDismissError={() => setActiveJob(null)}
       />
 
       {showCreateSheet && (
         <CreateEditSheet
+          aiModel={aiModel}
+          onChangeAiModel={handleChangeAiModel}
           onClose={() => setShowCreateSheet(false)}
           onJobCreated={handleJobCreated}
+        />
+      )}
+
+      {selectionJob && selectionJob.config.mode === 'music_montage' && (
+        <MontageSelectionView
+          job={selectionJob}
+          aiModel={aiModel}
+          onChangeAiModel={handleChangeAiModel}
+          onClose={() => setSelectionJob(null)}
+          onJobUpdated={(updated) => {
+            setSelectionJob(updated);
+            setActiveJob((curr) => (curr && curr.id === updated.id ? updated : curr));
+            setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          }}
+          onCompileStarted={(updated) => {
+            setSelectionJob(null);
+            setActiveJob(updated);
+            setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          }}
+          onNotify={notify}
+        />
+      )}
+
+      {selectionJob && selectionJob.config.mode !== 'music_montage' && (
+        <ClipSelectionView
+          job={selectionJob}
+          aiModel={aiModel}
+          onChangeAiModel={handleChangeAiModel}
+          onClose={() => setSelectionJob(null)}
+          onCompileStarted={(updated) => {
+            setSelectionJob(null);
+            setActiveJob(updated);
+            setJobs((prev) => prev.map((j) => (j.id === updated.id ? updated : j)));
+          }}
+          onNotify={notify}
         />
       )}
 
@@ -239,6 +328,9 @@ export default function App() {
             setShowRecentDrawer(false);
             if (job.stage === 'ready' || job.stage === 'completed') {
               setReviewJob(job);
+            } else if (job.stage === 'selecting_clips') {
+              setActiveJob(job);
+              setSelectionJob(job);
             } else {
               setActiveJob(job);
             }

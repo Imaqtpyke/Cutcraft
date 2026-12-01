@@ -3,8 +3,7 @@ import {
   ChevronUp,
   Film,
   FolderOpen,
-  MessageSquare,
-  MessageSquareOff,
+  ListChecks,
   Plus,
   RotateCcw,
 } from 'lucide-react';
@@ -14,11 +13,10 @@ import type { VideoJob } from '../types/editor';
 interface StudioDockProps {
   activeJob: VideoJob | null;
   jobCount: number;
-  chatterEnabled: boolean;
-  onToggleChatter: () => void;
   onNewEdit: () => void;
   onOpenRecent: () => void;
   onOpenReview: (job: VideoJob) => void;
+  onOpenClipSelection: (job: VideoJob) => void;
   onRetryJob: (jobId: string) => void;
   onDismissError: () => void;
 }
@@ -26,28 +24,30 @@ interface StudioDockProps {
 export function StudioDock({
   activeJob,
   jobCount,
-  chatterEnabled,
-  onToggleChatter,
   onNewEdit,
   onOpenRecent,
   onOpenReview,
+  onOpenClipSelection,
   onRetryJob,
   onDismissError,
 }: StudioDockProps) {
   const [collapsed, setCollapsed] = useState(false);
 
-  const isRunning =
-    activeJob &&
-    activeJob.stage !== 'ready' &&
-    activeJob.stage !== 'completed' &&
-    activeJob.stage !== 'error';
-
+  const isSelecting = activeJob?.stage === 'selecting_clips';
   const isReady = activeJob && (activeJob.stage === 'ready' || activeJob.stage === 'completed');
   const isError = activeJob && activeJob.stage === 'error';
+  const isRunning =
+    activeJob &&
+    !isSelecting &&
+    !isReady &&
+    !isError;
+
+  const candidateCount =
+    activeJob?.montageCandidates?.length ?? activeJob?.discoveredCandidates?.length ?? 0;
 
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-3 z-20 flex flex-col items-center px-3 sm:bottom-5">
-      <div className="pointer-events-auto flex w-full max-w-[820px] flex-col items-center">
+      <div className="pointer-events-auto flex w-full max-w-[680px] flex-col items-center">
         <button
           type="button"
           onClick={() => setCollapsed((c) => !c)}
@@ -63,7 +63,7 @@ export function StudioDock({
               <div className="mb-3 rounded-md border border-amber-500/30 bg-[#1B212E] p-3">
                 <div className="flex items-center justify-between gap-3 text-xs">
                   <span className="truncate font-medium text-amber-300">
-                    {activeJob.stageLabel}
+                    {activeJob.originalFilename} · {activeJob.stageLabel}
                   </span>
                   <span className="shrink-0 font-mono tabular-nums text-slate-300">
                     {activeJob.progress}%
@@ -75,6 +75,31 @@ export function StudioDock({
                     style={{ width: `${Math.max(5, activeJob.progress)}%` }}
                   />
                 </div>
+              </div>
+            )}
+
+            {isSelecting && activeJob && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-cyan-500/35 bg-[#1B212E] px-3 py-2.5 text-xs">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium text-cyan-300">{activeJob.stageLabel}</p>
+                  <p className="mt-0.5 truncate text-slate-400">{activeJob.originalFilename}</p>
+                </div>
+                <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-300">
+                  {candidateCount} found
+                </span>
+              </div>
+            )}
+
+            {isReady && activeJob && (
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-[#1B212E] px-3 py-2 text-xs">
+                <span className="truncate font-medium text-white">
+                  Ready: {activeJob.originalFilename}
+                </span>
+                {activeJob.editScript && (
+                  <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
+                    {activeJob.editScript.targetDurationSec}s · {activeJob.editScript.aspectRatio}
+                  </span>
+                )}
               </div>
             )}
 
@@ -104,74 +129,46 @@ export function StudioDock({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium text-white">
-                  {isReady && activeJob
-                    ? `Ready: ${activeJob.originalFilename}`
-                    : isRunning && activeJob
-                      ? `Editing: ${activeJob.originalFilename}`
-                      : 'AI Editing Station'}
-                </p>
-                <p className="truncate text-xs text-slate-400">
-                  {isReady && activeJob?.editScript
-                    ? `${activeJob.editScript.targetDurationSec}s · ${activeJob.editScript.aspectRatio} · ${activeJob.editScript.detectedCategory.replace('_', ' ')}`
-                    : isRunning
-                      ? 'Editor moved to workstation while pipeline runs'
-                      : 'Tap coffee, arcade, sofa, or cat in the studio · Idle uses zero quota'}
-                </p>
-              </div>
+            <div className="flex items-center justify-center gap-2 sm:justify-between">
 
-              <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={onOpenRecent}
+                className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/15 bg-[#1B212E] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-2 focus-visible:outline-amber-400 whitespace-nowrap"
+              >
+                <FolderOpen className="h-4 w-4 text-slate-400" />
+                <span>Clips ({jobCount})</span>
+              </button>
+
+              {isSelecting && activeJob ? (
                 <button
                   type="button"
-                  onClick={onToggleChatter}
-                  aria-label={chatterEnabled ? 'Mute sprite chatter' : 'Enable sprite chatter'}
-                  aria-pressed={!chatterEnabled}
-                  title={chatterEnabled ? 'No Chatter' : 'Chatter Muted (Tap to Enable)'}
-                  className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border px-2.5 py-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-amber-400 ${
-                    chatterEnabled
-                      ? 'border-white/15 bg-[#1B212E] text-slate-300 hover:border-white/30 hover:text-white'
-                      : 'border-amber-400/50 bg-amber-500/15 text-amber-300 hover:border-amber-400'
-                  }`}
+                  onClick={() => onOpenClipSelection(activeJob)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-amber-300 whitespace-nowrap"
                 >
-                  {chatterEnabled ? (
-                    <MessageSquare className="h-4 w-4 text-slate-300" />
-                  ) : (
-                    <MessageSquareOff className="h-4 w-4 text-amber-400" />
-                  )}
+                  <ListChecks className="h-4 w-4" />
+                  <span>Choose Clips</span>
                 </button>
-
+              ) : isReady && activeJob ? (
                 <button
                   type="button"
-                  onClick={onOpenRecent}
-                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg border border-white/15 bg-[#1B212E] px-3 py-2 text-xs font-medium text-slate-200 transition-colors hover:border-white/30 hover:text-white focus-visible:outline-2 focus-visible:outline-amber-400 whitespace-nowrap"
+                  onClick={() => onOpenReview(activeJob)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-amber-300 whitespace-nowrap"
                 >
-                  <FolderOpen className="h-4 w-4 text-slate-400" />
-                  <span>Clips ({jobCount})</span>
+                  <Film className="h-4 w-4" />
+                  <span>Open Preview</span>
                 </button>
-
-                {isReady && activeJob ? (
-                  <button
-                    type="button"
-                    onClick={() => onOpenReview(activeJob)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 focus-visible:outline-2 focus-visible:outline-amber-300 whitespace-nowrap"
-                  >
-                    <Film className="h-4 w-4" />
-                    <span>Open Preview</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={onNewEdit}
-                    disabled={Boolean(isRunning)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-300 whitespace-nowrap"
-                  >
-                    <Plus className="h-4 w-4" />
-                    <span>New Edit</span>
-                  </button>
-                )}
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onNewEdit}
+                  disabled={Boolean(isRunning)}
+                  className="inline-flex min-h-[44px] items-center gap-2 rounded-lg bg-amber-500 px-4 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-amber-300 whitespace-nowrap"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>New Edit</span>
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -179,3 +176,4 @@ export function StudioDock({
     </div>
   );
 }
+
